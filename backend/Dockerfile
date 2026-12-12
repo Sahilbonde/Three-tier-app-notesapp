@@ -7,6 +7,8 @@ RUN dotnet publish NotesApi/NotesApi.csproj -c Release -o /out --no-restore
 
 FROM mcr.microsoft.com/dotnet/aspnet:8.0
 WORKDIR /app
+USER root
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out .
 USER app
 ENV ASPNETCORE_URLS=http://+:8080
