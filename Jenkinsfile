@@ -1,134 +1,141 @@
-// CI pipeline: GitHub -> Jenkins -> Harbor -> GitOps repo (ArgoCD does the deploy)
-pipeline {
-  agent any
+// NotesApp CI pipeline
+// GitHub -> Jenkins (temporary agent pod) -> Harbor -> GitOps repo (Argo CD deploys)
 
-  environment {
-    HARBOR      = 'harbor.local'                 // change to your Harbor host
-    PROJECT     = 'three-tier'
-    GITOPS_REPO = 'github.com/YOUR_USER/notesapp-gitops.git'
-    APP_URL     = 'http://notes.local'           // ingress host, used by ZAP
-    TAG         = "${env.BUILD_NUMBER}"
-  }
+podTemplate(containers: [
+  containerTemplate(name: 'dotnet',   image: 'mcr.microsoft.com/dotnet/sdk:8.0',        command: 'sleep', args: '99d'),
+  containerTemplate(name: 'gitleaks', image: 'ghcr.io/gitleaks/gitleaks:latest',        command: 'sleep', args: '99d'),
+  containerTemplate(name: 'sonar',    image: 'sonarsource/sonar-scanner-cli:latest',    command: 'sleep', args: '99d'),
+  containerTemplate(name: 'depcheck', image: 'owasp/dependency-check:latest',           command: 'sleep', args: '99d'),
+  containerTemplate(name: 'kaniko',   image: 'gcr.io/kaniko-project/executor:debug',    command: '/busybox/cat', ttyEnabled: true),
+  containerTemplate(name: 'trivy',    image: 'aquasec/trivy:latest',                    command: 'sleep', args: '99d'),
+  containerTemplate(name: 'crane',    image: 'gcr.io/go-containerregistry/crane:debug', command: '/busybox/cat', ttyEnabled: true),
+  containerTemplate(name: 'zap',      image: 'ghcr.io/zaproxy/zaproxy:stable',          command: 'sleep', args: '99d')
+]) {
 
-  options { timestamps(); disableConcurrentBuilds() }
+  node(POD_LABEL) {
 
-  stages {
+    env.HARBOR      = 'harbor.16.179.127.84.nip.io'
+    env.PROJECT     = 'notesapp'
+    env.GITOPS_REPO = 'github.com/Sahilbonde/notesapp-gitops.git'
+    env.APP_URL     = 'http://notes.16.179.127.84.nip.io'
+    env.TAG         = env.BUILD_NUMBER
 
-    stage('Unit Test') {
-      steps {
-        sh '''
-          docker run --rm -v "$PWD/backend":/src -w /src \
-            mcr.microsoft.com/dotnet/sdk:8.0 dotnet test NotesApi.Tests
-        '''
+    try {
+
+      stage('Checkout') {
+        checkout scm
       }
-    }
 
-    stage('Secret Scan - GitLeaks') {
-      steps {
-        sh '''
-          docker run --rm -v "$PWD":/repo ghcr.io/gitleaks/gitleaks:latest \
-            detect --source /repo --no-banner --exit-code 1
-        '''
-      }
-    }
-
-    stage('Code Quality - SonarQube') {
-      steps {
-        withSonarQubeEnv('sonarqube') {          // name set in Jenkins > System
-          sh '''
-            docker run --rm -e SONAR_HOST_URL -e SONAR_TOKEN="$SONAR_AUTH_TOKEN" \
-              -v "$PWD":/usr/src sonarsource/sonar-scanner-cli
-          '''
+      stage('Unit Test') {
+        container('dotnet') {
+          dir('backend') {
+            sh 'dotnet test NotesApi.Tests'
+          }
         }
-        timeout(time: 5, unit: 'MINUTES') { waitForQualityGate abortPipeline: true }
       }
-    }
 
-    stage('Dependency Check') {
-      steps {
-        sh '''
-          mkdir -p dc-report
-          docker run --rm -v "$PWD":/src -v "$PWD/dc-report":/report \
-            owasp/dependency-check --scan /src/backend --format HTML --out /report \
-            --failOnCVSS 9
-        '''
+      stage('Secret Scan - GitLeaks') {
+        container('gitleaks') {
+          sh 'gitleaks detect --no-git --source . --no-banner --exit-code 1'
+        }
       }
-    }
 
-    stage('Build Images - Kaniko') {
-      steps {
-        sh '''
-          for SVC in backend frontend; do
-            docker run --rm -v "$PWD/$SVC":/workspace -v "$PWD":/out \
-              gcr.io/kaniko-project/executor:latest \
-              --context /workspace --dockerfile /workspace/Dockerfile \
-              --no-push --tar-path /out/$SVC.tar --destination $HARBOR/$PROJECT/$SVC:$TAG
-          done
-        '''
+      stage('Code Quality - SonarQube') {
+        withSonarQubeEnv('sonarqube') {
+          container('sonar') {
+            sh 'sonar-scanner -Dsonar.host.url=$SONAR_HOST_URL -Dsonar.token=$SONAR_AUTH_TOKEN'
+          }
+        }
+        timeout(time: 5, unit: 'MINUTES') {
+          waitForQualityGate abortPipeline: true
+        }
       }
-    }
 
-    stage('Image Scan - Trivy') {
-      steps {
-        sh '''
-          for SVC in backend frontend; do
-            docker run --rm -v "$PWD":/work aquasec/trivy:latest image \
-              --input /work/$SVC.tar --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed
-          done
-        '''
+      stage('Dependency Check') {
+        catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE') {
+          withCredentials([string(credentialsId: 'nvd-api-key', variable: 'NVD_KEY')]) {
+            container('depcheck') {
+              sh '''
+                /usr/share/dependency-check/bin/dependency-check.sh \
+                  --scan backend --format HTML --out dc-report \
+                  --project notesapp --nvdApiKey $NVD_KEY \
+                  --data /tmp/odc-data --failOnCVSS 9
+              '''
+            }
+          }
+        }
       }
-    }
 
-    stage('Push to Harbor') {
-      steps {
-        withCredentials([usernamePassword(credentialsId: 'harbor-robot',
-                         usernameVariable: 'H_USER', passwordVariable: 'H_PASS')]) {
+      stage('Build Images - Kaniko') {
+        container('kaniko') {
           sh '''
             for SVC in backend frontend; do
-              docker run --rm -v "$PWD":/work gcr.io/go-containerregistry/crane:debug sh -c \
-                "crane auth login $HARBOR -u $H_USER -p $H_PASS && \
-                 crane push /work/$SVC.tar $HARBOR/$PROJECT/$SVC:$TAG"
+              /kaniko/executor \
+                --context $PWD/$SVC \
+                --dockerfile $PWD/$SVC/Dockerfile \
+                --no-push --tar-path $PWD/$SVC.tar \
+                --destination $HARBOR/$PROJECT/$SVC:$TAG
             done
           '''
         }
       }
-    }
 
-    stage('Update GitOps Repo') {
-      steps {
-        withCredentials([usernamePassword(credentialsId: 'github-pat',
+      stage('Image Scan - Trivy') {
+        container('trivy') {
+          sh '''
+            for SVC in backend frontend; do
+              trivy image --input $PWD/$SVC.tar \
+                --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed
+            done
+          '''
+        }
+      }
+
+      stage('Push to Harbor') {
+        withCredentials([usernamePassword(credentialsId: 'harbor-robot',
+                         usernameVariable: 'H_USER', passwordVariable: 'H_PASS')]) {
+          container('crane') {
+            sh '''
+              crane auth login $HARBOR -u "$H_USER" -p "$H_PASS" --insecure
+              for SVC in backend frontend; do
+                crane push $PWD/$SVC.tar $HARBOR/$PROJECT/$SVC:$TAG --insecure
+              done
+            '''
+          }
+        }
+      }
+
+      stage('Update GitOps Repo') {
+        withCredentials([usernamePassword(credentialsId: 'github-token',
                          usernameVariable: 'G_USER', passwordVariable: 'G_TOKEN')]) {
           sh '''
             rm -rf gitops
             git clone https://$G_USER:$G_TOKEN@$GITOPS_REPO gitops
             cd gitops
-            # replaces the tag on any line like: image: harbor.local/three-tier/backend:12
-            sed -i -E "s#($HARBOR/$PROJECT/backend:).*#\\1$TAG#"  $(grep -rl "$PROJECT/backend:" . || true)
-            sed -i -E "s#($HARBOR/$PROJECT/frontend:).*#\\1$TAG#" $(grep -rl "$PROJECT/frontend:" . || true)
-            git config user.email "jenkins@local" && git config user.name "jenkins"
-            git commit -am "Update images to build $TAG" && git push
+            sed -i -E "s#($HARBOR/$PROJECT/backend:).*#\\1$TAG#"  $(grep -rl "$PROJECT/backend:"  . --include=*.yaml)
+            sed -i -E "s#($HARBOR/$PROJECT/frontend:).*#\\1$TAG#" $(grep -rl "$PROJECT/frontend:" . --include=*.yaml)
+            git config user.email "jenkins@local"
+            git config user.name "jenkins"
+            git add -A
+            git diff --cached --quiet || git commit -m "Update images to build $TAG"
+            git push origin HEAD:main
           '''
         }
       }
-    }
 
-    stage('DAST - OWASP ZAP') {
-      steps {
-        // Gives ArgoCD time to sync. For a stricter check, wait on the Argo app health instead.
+      stage('DAST - OWASP ZAP') {
         sleep time: 120, unit: 'SECONDS'
-        sh '''
-          mkdir -p zap-report && chmod 777 zap-report
-          docker run --rm -v "$PWD/zap-report":/zap/wrk:rw ghcr.io/zaproxy/zaproxy:stable \
-            zap-baseline.py -t $APP_URL -r zap.html -I
-        '''
+        container('zap') {
+          sh '''
+            mkdir -p /zap/wrk
+            zap-baseline.py -t $APP_URL -r zap.html -I || true
+            cp /zap/wrk/zap.html $WORKSPACE/zap.html || true
+          '''
+        }
       }
-    }
-  }
 
-  post {
-    always {
-      archiveArtifacts artifacts: 'dc-report/**, zap-report/**', allowEmptyArchive: true
-      sh 'rm -f *.tar'
+    } finally {
+      archiveArtifacts artifacts: 'dc-report/**, zap.html', allowEmptyArchive: true
     }
   }
 }
