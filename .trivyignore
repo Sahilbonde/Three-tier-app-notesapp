@@ -1,0 +1,7 @@
+# Alpine fixes are published but not yet on the package mirror (apk upgrade did not install them).
+# Static nginx site: no QUIC, no busybox HTTP daemon in use. Recheck after the expiry date.
+CVE-2026-140044 exp:2026-12-19
+CVE-2026-107494 exp:2026-12-19
+CVE-2026-124709 exp:2026-12-19
+CVE-2026-107891 exp:2026-12-19
+CVE-2026-85091 exp:2026-12-19
