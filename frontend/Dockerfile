@@ -1,4 +1,4 @@
-FROM nginxinc/nginx-unprivileged:stable-alpine
+FROM nginxinc/nginx-unprivileged:mainline-alpine-slim
 USER root
 RUN apk upgrade --no-cache
 USER 101
