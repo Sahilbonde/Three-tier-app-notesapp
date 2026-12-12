@@ -8,7 +8,7 @@ podTemplate(containers: [
   containerTemplate(name: 'depcheck', image: 'owasp/dependency-check:latest',           command: 'sleep', args: '99d'),
   containerTemplate(name: 'kaniko',   image: 'gcr.io/kaniko-project/executor:debug',    command: '/busybox/cat', ttyEnabled: true),
   containerTemplate(name: 'trivy',    image: 'aquasec/trivy:latest',                    command: 'sleep', args: '99d'),
-  containerTemplate(name: 'crane',    image: 'gcr.io/go-containerregistry/crane:debug', command: '/busybox/cat', ttyEnabled: true),
+  containerTemplate(name: 'skopeo',   image: 'quay.io/skopeo/stable:latest',            command: 'sleep', args: '99d'),
   containerTemplate(name: 'zap',      image: 'ghcr.io/zaproxy/zaproxy:stable',          command: 'sleep', args: '99d')
 ]) {
 
@@ -94,11 +94,13 @@ podTemplate(containers: [
       stage('Push to Harbor') {
         withCredentials([usernamePassword(credentialsId: 'harbor-robot',
                          usernameVariable: 'H_USER', passwordVariable: 'H_PASS')]) {
-          container('crane') {
+          container('skopeo') {
             sh '''
-              crane auth login $HARBOR -u "$H_USER" -p "$H_PASS" --insecure
               for SVC in backend frontend; do
-                crane push $PWD/$SVC.tar $HARBOR/$PROJECT/$SVC:$TAG --insecure
+                skopeo copy --dest-tls-verify=false \
+                  --dest-creds "$H_USER:$H_PASS" \
+                  docker-archive:$PWD/$SVC.tar \
+                  docker://$HARBOR/$PROJECT/$SVC:$TAG
               done
             '''
           }
