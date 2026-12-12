@@ -16,7 +16,7 @@ podTemplate(containers: [
 
     env.HARBOR      = 'harbor.16.179.127.84.nip.io'
     env.PROJECT     = 'notesapp'
-    env.GITOPS_REPO = 'github.com/Sahilbonde/notesapp-gitops.git'
+    env.GITOPS_REPO = 'github.com/Sahilbonde/notesapp-gitops-latest.git'
     env.APP_URL     = 'http://notes.16.179.127.84.nip.io'
     env.TAG         = env.BUILD_NUMBER
 
