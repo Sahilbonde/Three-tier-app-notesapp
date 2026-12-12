@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NotesApp</title>
+<style>
+  :root{
+    --bg:#E9EEF3; --panel:#FFFFFF; --ink:#1B2433; --muted:#5B6678;
+    --line:#CBD5E1; --accent:#0F766E; --accent-ink:#FFFFFF; --danger:#B42318;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{ --bg:#10161F; --panel:#18212D; --ink:#E6EBF2; --muted:#98A3B5;
+           --line:#2B3748; --accent:#2DD4BF; --accent-ink:#06201D; --danger:#F97066; }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font:16px/1.55 "Segoe UI",system-ui,-apple-system,sans-serif}
+  main{max-width:760px;margin:0 auto;padding:32px 16px 64px}
+  h1{font-size:2rem;margin:0 0 4px;letter-spacing:-.02em}
+  .sub{color:var(--muted);margin:0 0 24px}
+  form{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;display:grid;gap:10px}
+  label{font-weight:600;font-size:.9rem}
+  input,textarea{width:100%;padding:10px;border:1px solid var(--line);border-radius:6px;
+       background:transparent;color:inherit;font:inherit}
+  input:focus,textarea:focus,button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+  textarea{min-height:90px;resize:vertical}
+  button{font:inherit;font-weight:600;border:0;border-radius:6px;padding:9px 16px;cursor:pointer;
+       background:var(--accent);color:var(--accent-ink)}
+  button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+  button.danger{background:transparent;color:var(--danger);border:1px solid var(--line)}
+  .row{display:flex;gap:8px;flex-wrap:wrap}
+  #msg{min-height:1.4em;margin:12px 0;color:var(--danger);font-size:.92rem}
+  ul{list-style:none;padding:0;margin:0;display:grid;gap:10px}
+  li{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--accent);
+     border-radius:8px;padding:14px 16px}
+  li h3{margin:0 0 4px;font-size:1.05rem}
+  li p{margin:0 0 10px;white-space:pre-wrap;overflow-wrap:anywhere}
+  time{color:var(--muted);font-size:.82rem;display:block;margin-bottom:10px}
+  .empty{color:var(--muted);text-align:center;padding:28px;border:1px dashed var(--line);border-radius:8px}
+</style>
+</head>
+<body>
+<main>
+  <h1>NotesApp</h1>
+  <p class="sub">Write a note, save it, and it is stored in the database.</p>
+
+  <form id="form">
+    <div><label for="title">Title</label><input id="title" maxlength="100" required></div>
+    <div><label for="content">Note</label><textarea id="content" maxlength="2000"></textarea></div>
+    <div class="row">
+      <button type="submit" id="save">Add note</button>
+      <button type="button" class="ghost" id="cancel" hidden>Cancel edit</button>
+    </div>
+  </form>
+
+  <div id="msg" role="alert"></div>
+  <ul id="list"></ul>
+</main>
+
+<script>
+const API = "/api/notes";
+const $ = id => document.getElementById(id);
+let editingId = null;
+
+function showError(text){ $("msg").textContent = text || ""; }
+
+async function request(url, options){
+  const res = await fetch(url, options);
+  if(!res.ok){
+    let detail = "";
+    try{ detail = (await res.json()).error || ""; }catch(e){}
+    throw new Error(detail || "Request failed (" + res.status + ")");
+  }
+  return res.status === 204 ? null : res.json();
+}
+
+function render(notes){
+  const list = $("list"); list.replaceChildren();
+  if(!notes.length){
+    const d = document.createElement("li"); d.className = "empty";
+    d.textContent = "No notes yet. Add your first note above.";
+    list.appendChild(d); return;
+  }
+  for(const n of notes){
+    const li = document.createElement("li");
+    const h = document.createElement("h3"); h.textContent = n.title;
+    const t = document.createElement("time"); t.textContent = new Date(n.createdAt).toLocaleString();
+    const p = document.createElement("p"); p.textContent = n.content;
+    const row = document.createElement("div"); row.className = "row";
+    const edit = document.createElement("button"); edit.className = "ghost"; edit.textContent = "Edit";
+    edit.onclick = () => startEdit(n);
+    const del = document.createElement("button"); del.className = "danger"; del.textContent = "Delete";
+    del.onclick = () => remove(n.id);
+    row.append(edit, del);
+    li.append(h, t, p, row); list.appendChild(li);
+  }
+}
+
+async function load(){
+  try{ render(await request(API)); showError(""); }
+  catch(e){ showError("Could not load notes. " + e.message); }
+}
+
+function startEdit(n){
+  editingId = n.id; $("title").value = n.title; $("content").value = n.content;
+  $("save").textContent = "Save changes"; $("cancel").hidden = false; $("title").focus();
+}
+function resetForm(){
+  editingId = null; $("form").reset(); $("save").textContent = "Add note"; $("cancel").hidden = true;
+}
+$("cancel").onclick = resetForm;
+
+async function remove(id){
+  try{ await request(API + "/" + id, {method:"DELETE"}); await load(); }
+  catch(e){ showError("Could not delete the note. " + e.message); }
+}
+
+$("form").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const body = JSON.stringify({title:$("title").value, content:$("content").value});
+  const opts = {method: editingId ? "PUT" : "POST", headers:{"Content-Type":"application/json"}, body};
+  try{
+    await request(editingId ? API + "/" + editingId : API, opts);
+    resetForm(); await load();
+  }catch(e){ showError("Could not save the note. " + e.message); }
+});
+
+load();
+</script>
+</body>
+</html>
