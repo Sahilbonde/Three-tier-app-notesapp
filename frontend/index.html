@@ -254,7 +254,7 @@ body.dragging .bin{scale:1.12}
     <path d="M27 31v17M37 31v17"/>
   </svg>
 </div>
-<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<output id="toast" class="toast"></output>
 <noscript><p style="padding:20px">This page needs JavaScript to show your notes.</p></noscript>
 
 <script>
@@ -284,11 +284,12 @@ let firstLoad = true, editingId = null, busy = false, zTop = 10, drag = null, to
 /* ---------- small helpers ---------- */
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const wait = ms => new Promise(r => setTimeout(r, ms));
+const rand = () => crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296;
 function loadPos(){ try{ return JSON.parse(localStorage.getItem(POS_KEY)) || {}; }catch(e){ return {}; } }
 function savePos(){ try{ localStorage.setItem(POS_KEY, JSON.stringify(pos)); }catch(e){} }
-function hash(s){ let h = 0; for(let i = 0; i < s.length; i++){ h = (h * 31 + s.charCodeAt(i)) | 0; } return Math.abs(h); }
+function hash(s){ let h = 7; for(const ch of s){ h = (h * 31 + ch.codePointAt(0)) % 2147483647; } return h; }
 const fmt = new Intl.DateTimeFormat(undefined, {day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"});
-function when(v){ const d = new Date(v); return isNaN(d) ? "" : fmt.format(d); }
+function when(v){ const d = new Date(v); return Number.isNaN(d.getTime()) ? "" : fmt.format(d); }
 
 async function request(url, options){
   let res;
@@ -339,9 +340,9 @@ function confetti(ox, oy){
   if(!g){ cv.remove(); return; }
   const cols = PALETTE.concat("#FFFFFF");
   const ps = Array.from({length:70}, () => {
-    const a = -Math.PI / 2 + (Math.random() - .5) * Math.PI * 1.1, s = 5 + Math.random() * 9;
-    return {x:ox, y:oy, vx:Math.cos(a) * s, vy:Math.sin(a) * s, w:6 + Math.random() * 6, h:4 + Math.random() * 5,
-            r:Math.random() * 6, vr:(Math.random() - .5) * .4, c:cols[(Math.random() * cols.length) | 0]};
+    const a = -Math.PI / 2 + (rand() - .5) * Math.PI * 1.1, s = 5 + rand() * 9;
+    return {x:ox, y:oy, vx:Math.cos(a) * s, vy:Math.sin(a) * s, w:6 + rand() * 6, h:4 + rand() * 5,
+            r:rand() * 6, vr:(rand() - .5) * .4, c:cols[Math.trunc(rand() * cols.length)]};
   });
   let f = 0;
   (function tick(){
@@ -459,7 +460,7 @@ function fitBoard(){
 }
 function growBoard(bottom){
   const need = bottom + 140;
-  if(need > parseFloat(board.style.height || "0")) board.style.height = need + "px";
+  if(need > Number.parseFloat(board.style.height || "0")) board.style.height = need + "px";
 }
 function finishMove(el, id){
   pos[id] = {x:Math.round(el._x), y:Math.round(el._y)};
@@ -531,7 +532,7 @@ function inertia(el, id, vx, vy){
     if(x < 0){ x = 0; vx = -vx * .5; }
     if(x > W - cw){ x = W - cw; vx = -vx * .5; }
     if(y < 0){ y = 0; vy = -vy * .5; }
-    const maxY = parseFloat(board.style.height) - h - 20;
+    const maxY = Number.parseFloat(board.style.height) - h - 20;
     if(y > maxY){ y = maxY; vy = -vy * .5; }
     setPos(el, x, y);
     const k = Math.exp(-dt / 320); vx *= k; vy *= k;
